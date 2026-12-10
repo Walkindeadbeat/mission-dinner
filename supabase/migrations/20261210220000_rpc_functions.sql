@@ -57,6 +57,7 @@ as $fn$
     when p_id = 'dos-bros' then 'Dos Bros Fresh Mexican Grill'
     when p_id = 'chipotle' then 'Chipotle'
     when p_id = 'cava' then 'Cava'
+    when p_id = 'la-matraca' then 'La Matraca Mexican Grill & Cantina'
     when p_id = 'petros' then 'Petro’s Chili & Chips'
     when p_id = 'super-chix' then 'Super Chix'
     when p_id = 'hot-rods' then 'Hot Rods 50’s Diner'
@@ -72,6 +73,14 @@ as $fn$
     when p_id = 'jim-n-nicks' then 'Jim ‘N Nick’s Bar-B-Q'
     when p_id = 'five-guys' then 'Five Guys'
     when p_id = 'chick-fil-a' then 'Chick-fil-A'
+    when p_id = 'dsb-provisions' then 'DSB Provisions'
+    when p_id = 'pinchys' then 'Pinchy’s Lobster & Raw Bar'
+    when p_id = 'raven-steakhouse' then 'Raven Steakhouse & Lounge'
+    when p_id = 'chop-house' then 'The Chop House'
+    when p_id = 'armory' then 'The Armory'
+    when p_id = 'slice-and-tap' then 'The Slice & Tap'
+    when p_id = 'wells-tavern' then 'Wells Tavern'
+    when p_id = 'rustic-kitchen' then 'Rustic Kitchen'
     else null
   end;
 $fn$;
