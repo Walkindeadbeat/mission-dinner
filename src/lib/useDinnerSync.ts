@@ -7,15 +7,13 @@ import {
   applySessionOps,
   nextVisitCounts,
   reconcileSession,
-  sessionOpPatch,
   shouldApplyServerTime,
   type SessionOp,
   type SessionOpInput,
-  type SessionPatch,
   type SessionRow,
 } from "./dinnerLogic";
 import {
-  commitSessionWrite,
+  commitSessionOp,
   getSession,
   hideRestaurant,
   normalizeSession,
@@ -237,7 +235,7 @@ export function useDinnerSync() {
   }, [adoptServer, notify]);
 
   const runOp = useCallback(
-    async (partial: SessionOpInput) => {
+    async (partial: SessionOpInput, adminPassword?: string) => {
       const current = sessionRef.current;
       if (!current) {
         notify("Still loading the shared session.");
@@ -249,11 +247,7 @@ export function useDinnerSync() {
       sessionRef.current = next;
       setSession(next);
 
-      const result = await commitSessionWrite(
-        (base) => sessionOpPatch(base, op),
-        serverSessionRef.current,
-        op.onlyIfStatus
-      );
+      const result = await commitSessionOp(op, serverSessionRef.current, adminPassword);
 
       const reconciled = reconcileSession(
         sessionRef.current ?? current,
@@ -275,7 +269,7 @@ export function useDinnerSync() {
           setSession(reverted);
         }
         if (result.reason === "error") {
-          notify("Couldn't save that change. Check the connection and try again.");
+          notify(result.message || "Couldn't save that change. Check the connection and try again.");
         }
         return false;
       }
@@ -311,7 +305,7 @@ export function useDinnerSync() {
   );
 
   const setSelection = useCallback(
-    (selectedIds: string[]) => runOp({ kind: "patch", patch: { selected_ids: selectedIds } }),
+    (selectedIds: string[]) => runOp({ kind: "set-selection", selectedIds }),
     [runOp]
   );
 
@@ -330,8 +324,35 @@ export function useDinnerSync() {
     [runOp]
   );
 
-  const patchSession = useCallback(
-    (patch: SessionPatch, onlyIfStatus?: string[]) => runOp({ kind: "patch", patch, onlyIfStatus }),
+  const startSlot = useCallback(
+    (winnerId: string) => runOp({ kind: "start-slot", winnerId, onlyIfStatus: ["selecting"] }),
+    [runOp]
+  );
+
+  const startVote = useCallback(
+    (top3Ids: string[]) => runOp({ kind: "start-vote", top3Ids, onlyIfStatus: ["selecting"] }),
+    [runOp]
+  );
+
+  const finishSpin = useCallback(
+    (winnerId: string) => runOp({ kind: "finish-spin", winnerId, onlyIfStatus: ["spinning", "result"] }),
+    [runOp]
+  );
+
+  const finishVote = useCallback(
+    (winnerId: string) => runOp({ kind: "finish-vote", winnerId, onlyIfStatus: ["voting", "result"] }),
+    [runOp]
+  );
+
+  const startOver = useCallback(() => runOp({ kind: "start-over" }), [runOp]);
+
+  const endRound = useCallback(
+    (adminPassword: string) => runOp({ kind: "end-round" }, adminPassword),
+    [runOp]
+  );
+
+  const restartSession = useCallback(
+    (adminPassword: string) => runOp({ kind: "restart" }, adminPassword),
     [runOp]
   );
 
@@ -370,8 +391,6 @@ export function useDinnerSync() {
         restaurantId: input.restaurantId,
         restaurantName: input.restaurantName,
         confirmedBy: input.confirmedBy,
-        previous,
-        now,
       });
 
       confirmingRestaurantRef.current = null;
@@ -386,8 +405,8 @@ export function useDinnerSync() {
         return "recorded" as const;
       }
 
+      confirmHoldRef.current = null;
       if (result.outcome === "already") {
-        confirmHoldRef.current = null;
         const [freshSession, freshCounts, freshHistory] = await Promise.all([
           getSession(),
           loadVisitCounts(),
@@ -400,7 +419,16 @@ export function useDinnerSync() {
         return "already" as const;
       }
 
-      confirmHoldRef.current = null;
+      const freshSession = await getSession();
+      if (freshSession?.status === "confirmed" && freshSession.winner_id === input.restaurantId) {
+        const [freshCounts, freshHistory] = await Promise.all([loadVisitCounts(), loadHistory()]);
+        adoptServer(freshSession);
+        countsRef.current = freshCounts;
+        setCounts(freshCounts);
+        setHistory(freshHistory);
+        return "already" as const;
+      }
+
       if (previous) {
         countsRef.current = { ...countsRef.current, [input.restaurantId]: previous };
       } else {
@@ -410,8 +438,7 @@ export function useDinnerSync() {
       }
       setCounts({ ...countsRef.current });
       setHistory((prev) => prev.filter((entry) => entry.id !== tempId));
-      const fresh = await getSession();
-      if (fresh) adoptServer(fresh);
+      if (freshSession) adoptServer(freshSession);
       else {
         sessionRef.current = current;
         setSession(current);
@@ -456,7 +483,7 @@ export function useDinnerSync() {
   );
 
   const resetCounts = useCallback(
-    async (period: "weekly" | "monthly") => {
+    async (period: "weekly" | "monthly", adminPassword: string) => {
       const prev = countsRef.current;
       const optimistic: Record<string, VisitCountRow> = {};
       for (const [id, row] of Object.entries(prev)) {
@@ -464,15 +491,15 @@ export function useDinnerSync() {
       }
       countsRef.current = optimistic;
       setCounts(optimistic);
-      const rows = await resetVisitPeriod(period);
-      if (!rows) {
+      const result = await resetVisitPeriod(period, adminPassword);
+      if ("message" in result) {
         countsRef.current = prev;
         setCounts(prev);
-        notify(period === "weekly" ? "Couldn't reset weekly counts." : "Couldn't reset monthly counts.");
+        notify(result.message);
         return false;
       }
       const next: Record<string, VisitCountRow> = {};
-      for (const row of rows) next[row.restaurant_id] = row;
+      for (const row of result.rows) next[row.restaurant_id] = row;
       countsRef.current = next;
       setCounts(next);
       return true;
@@ -494,7 +521,13 @@ export function useDinnerSync() {
     setSelection,
     toggleMemberPresent,
     castVote,
-    patchSession,
+    startSlot,
+    startVote,
+    finishSpin,
+    finishVote,
+    startOver,
+    endRound,
+    restartSession,
     confirmVisit,
     toggleHidden,
     resetCounts,

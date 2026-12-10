@@ -81,17 +81,29 @@ Then open:
 ```
 NEXT_PUBLIC_SUPABASE_URL=your_supabase_url
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_anon_key
-NEXT_PUBLIC_ADMIN_PASSWORD=
 ```
 
 ### Vercel
-Same three variables for Production and Preview.
+Same two variables for Production and Preview. Delete `NEXT_PUBLIC_ADMIN_PASSWORD` if it is still set. The app does not read it.
+
+The admin password is not an environment variable. Dad types it on `/admin`. The browser keeps it in `sessionStorage` for that tab and sends it only to the admin database functions. The hash lives in `app_private.admin_secret`, which the anon key cannot read. Insert the hash in the Supabase SQL editor after applying `supabase/migrations/*_rpc_functions.sql`. Do not commit the password or the hash.
+
+```sql
+insert into app_private.admin_secret (id, password_hash)
+values (1, extensions.crypt(:password, extensions.gen_salt('bf', 10)));
+```
+
+`crypt` uses the first 72 bytes of the password. `:password` above is a placeholder, not a value from this repo.
 
 ---
 
 ## 7. Database Schema (Supabase)
 
-Restaurant details stay in `src/data/restaurants.ts`. These four tables are the live shared state. Realtime is on for all of them. Row Level Security is off on purpose; the anon key can select, insert, update, and delete.
+Restaurant details stay in `src/data/restaurants.ts`. These four tables are the live shared state. Realtime is on for all of them.
+
+Writes from the browser go through the functions in `supabase/migrations/*_rpc_functions.sql`. That migration is safe to apply while an older build is still writing the tables directly. `supabase/migrations/*_lockdown.sql` is the cutover: it turns on row level security, leaves `SELECT` open for anon and authenticated (so reads and realtime keep working), and revokes insert, update, delete, and truncate. Apply it only after the RPC build is deployed.
+
+The anon key can still run the family functions (choose, vote, spin, start over, confirm a visit, toggle who is present, hide or show a restaurant). Those functions only accept known restaurant ids and the five family names, and confirming a visit can happen once per result. Resetting weekly or monthly counts, ending the round, and restarting the session require the admin password. Visit counters roll over on America/New_York wall time.
 
 ### Table: `sessions` (one row, id = 1)
 - id int primary key, default 1
@@ -145,7 +157,7 @@ A row in `hidden` hides that restaurant on the family page. Dad's present list i
 - Recent history strip
 
 ### Dad / Admin Page (`/admin`)
-- Password: set `NEXT_PUBLIC_ADMIN_PASSWORD` in the environment. The value is not stored in the repo.
+- Password: typed on the page and checked with `verify_admin`. It is not stored in the repo or in an environment variable.
 - Live visit stats (lifetime, yearly, monthly, weekly)
 - Mark who is **not present** for the current session
 - Ability to hide/unhide restaurants temporarily

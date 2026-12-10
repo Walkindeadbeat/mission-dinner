@@ -28,6 +28,7 @@ export type Restaurant = {
 export const FAMILY_MEMBERS = ["Mom", "Dad", "Grace", "Sophia", "Kate"] as const;
 export type FamilyMember = (typeof FAMILY_MEMBERS)[number];
 
+// Ids and names are allowlisted again in supabase/migrations/*_rpc_functions.sql.
 export const restaurants: Restaurant[] = [
   // ========== TOP TIER ==========
   {

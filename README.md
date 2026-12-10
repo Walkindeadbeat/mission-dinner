@@ -13,7 +13,7 @@ Family restaurant picker for the Riddle family (gluten-free + dairy-free friendl
 - "We went here" confirmation
 - Lifetime + Yearly + Monthly + Weekly visit counts
 - Recent history
-- Dad Admin page (password from NEXT_PUBLIC_ADMIN_PASSWORD) with present/absent controls and stats
+- Dad Admin page. Dad types the password; the database checks it. It is not in the app bundle.
 - Project Mc² inspired styling
 
 ## How to Run on Your Computer
@@ -32,9 +32,8 @@ npm install
 
 - `NEXT_PUBLIC_SUPABASE_URL`
 - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-- `NEXT_PUBLIC_ADMIN_PASSWORD`
 
-The same three variables belong on Vercel for Production and Preview. The admin password is not stored in this repo.
+The same two variables belong on Vercel for Production and Preview. The admin password is not an environment variable and is not stored in this repo. Delete `NEXT_PUBLIC_ADMIN_PASSWORD` from Vercel if it is still set. Dad types the password on the admin page, and Postgres checks it against a hash that lives only in the database.
 
 5. Start the development server:
 
@@ -47,11 +46,10 @@ npm run dev
 - Family page: http://localhost:3000
 - Dad Admin page: http://localhost:3000/admin
 
-Password for admin comes from `NEXT_PUBLIC_ADMIN_PASSWORD`.
-
 ## Notes
 
 - The shared session, visit counts, history, who is present, and hidden restaurants live in Supabase and update on every phone.
+- Phones read those tables and subscribe to realtime. Writes go through Postgres functions in `supabase/migrations/`. Apply the RPC migration before using a build that calls them, then apply the lockdown migration only after that build is live.
 - "We went here" counts a visit once for that result, even if several phones tap it.
 - Hours are included for every restaurant so you can filter closed places after church on Sundays.
 - The "Live sync" line shows whether realtime is actually connected.

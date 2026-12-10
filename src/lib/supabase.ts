@@ -1,12 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { FAMILY_MEMBERS } from "../data/restaurants";
-import {
-  interpretClaim,
-  nextVisitCounts,
-  type CountSnapshot,
-  type DinnerMode,
-  type SessionRow,
-} from "./dinnerLogic";
+import { type CountSnapshot, type DinnerMode, type SessionOp, type SessionRow } from "./dinnerLogic";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
@@ -40,7 +34,11 @@ export type HistoryRow = {
 
 export type WriteResult =
   | { ok: true; row: SessionRow }
-  | { ok: false; reason: "skipped" | "error" };
+  | { ok: false; reason: "skipped" | "error"; message?: string };
+
+export type AdminCheck =
+  | { ok: true }
+  | { ok: false; reason: "rejected" | "not-configured" | "unavailable" | "offline" };
 
 const DEFAULT_PRESENT = [...FAMILY_MEMBERS];
 
@@ -85,6 +83,23 @@ function normalizeHistory(row: Partial<HistoryRow>): HistoryRow | null {
   };
 }
 
+function sessionFromRpc(data: unknown): SessionRow | null {
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row || typeof row !== "object" || !("updated_at" in row)) return null;
+  return normalizeSession(row as Partial<SessionRow>);
+}
+
+function friendlyAdminMessage(error: { message?: string } | null): string | undefined {
+  const message = error?.message ?? "";
+  if (message.includes("admin secret is not configured")) {
+    return "The admin password isn't in the database yet.";
+  }
+  if (message.includes("admin password rejected")) {
+    return "Admin password was rejected.";
+  }
+  return undefined;
+}
+
 export async function getSession(): Promise<SessionRow | null> {
   const { data, error } = await supabase.from("sessions").select("*").eq("id", 1).maybeSingle();
   if (error) {
@@ -93,52 +108,63 @@ export async function getSession(): Promise<SessionRow | null> {
   }
   if (data) return normalizeSession(data);
 
-  const { data: created, error: insertError } = await supabase
-    .from("sessions")
-    .insert({
-      id: 1,
-      selected_ids: [],
-      mode: "select",
-      top3_ids: [],
-      votes: {},
-      present: DEFAULT_PRESENT,
-      winner_id: null,
-      status: "selecting",
-    })
-    .select("*")
-    .maybeSingle();
-  if (insertError) {
-    const { data: again, error: againError } = await supabase
-      .from("sessions")
-      .select("*")
-      .eq("id", 1)
-      .maybeSingle();
-    if (againError) {
-      console.error("getSession insert", insertError);
-      return null;
-    }
-    return normalizeSession(again);
+  const { data: created, error: createError } = await supabase.rpc("ensure_session");
+  if (createError) {
+    console.error("ensure_session", createError.message);
+    return null;
   }
-  return normalizeSession(created);
+  return sessionFromRpc(created);
 }
 
-function definedPatch(patch: Partial<SessionRow>): Partial<SessionRow> {
-  const out: Partial<SessionRow> = {};
-  for (const [key, value] of Object.entries(patch) as [keyof SessionRow, SessionRow[keyof SessionRow]][]) {
-    if (key === "id" || key === "updated_at") continue;
-    if (value !== undefined) out[key] = value as never;
+function sessionCall(
+  op: SessionOp,
+  updatedAt: string,
+  adminPassword?: string
+): { fn: string; args: Record<string, unknown> } {
+  const expected = { p_expected_updated_at: updatedAt };
+  switch (op.kind) {
+    case "toggle":
+      return {
+        fn: "toggle_selection",
+        args: { p_restaurant_id: op.restaurantId, p_selected: op.selected, ...expected },
+      };
+    case "present":
+      return {
+        fn: "set_member_present",
+        args: { p_member: op.member, p_present: op.present, ...expected },
+      };
+    case "vote":
+      return {
+        fn: "cast_vote",
+        args: { p_member: op.member, p_restaurant_id: op.restaurantId, ...expected },
+      };
+    case "set-selection":
+      return { fn: "set_selection", args: { p_selected_ids: op.selectedIds, ...expected } };
+    case "start-slot":
+      return { fn: "start_slot", args: { p_winner_id: op.winnerId, ...expected } };
+    case "start-vote":
+      return { fn: "start_vote", args: { p_top3_ids: op.top3Ids, ...expected } };
+    case "finish-spin":
+      return { fn: "finish_spin", args: { p_winner_id: op.winnerId, ...expected } };
+    case "finish-vote":
+      return { fn: "finish_vote", args: expected };
+    case "start-over":
+      return { fn: "start_over", args: expected };
+    case "end-round":
+      return { fn: "end_round", args: { p_admin_password: adminPassword ?? "", ...expected } };
+    case "restart":
+      return { fn: "restart_session", args: { p_admin_password: adminPassword ?? "", ...expected } };
   }
-  return out;
 }
 
 /**
- * Write a partial session update only if `updated_at` still matches.
- * A lost race refetches and rebuilds the patch from the fresh row.
+ * Apply one session action if `updated_at` still matches.
+ * A lost race refetches and tries the same action against the fresh row.
  */
-export async function commitSessionWrite(
-  buildPatch: (current: SessionRow) => Partial<SessionRow>,
+export async function commitSessionOp(
+  op: SessionOp,
   known: SessionRow | null,
-  onlyIfStatus?: string[]
+  adminPassword?: string
 ): Promise<WriteResult> {
   let current = known;
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -146,30 +172,17 @@ export async function commitSessionWrite(
       current = await getSession();
       if (!current) return { ok: false, reason: "error" };
     }
-    if (onlyIfStatus && !onlyIfStatus.includes(current.status)) {
+    if (op.onlyIfStatus && !op.onlyIfStatus.includes(current.status)) {
       return { ok: false, reason: "skipped" };
     }
-    const patch = definedPatch(buildPatch(current));
-    if (Object.keys(patch).length === 0) return { ok: true, row: current };
-
-    let query = supabase
-      .from("sessions")
-      .update({ ...patch, updated_at: new Date().toISOString() })
-      .eq("id", 1)
-      .eq("updated_at", current.updated_at);
-    if (onlyIfStatus && onlyIfStatus.length > 0) {
-      query = query.in("status", onlyIfStatus);
-    }
-    const { data, error } = await query.select("*");
+    const call = sessionCall(op, current.updated_at, adminPassword);
+    const { data, error } = await supabase.rpc(call.fn, call.args);
     if (error) {
-      console.error("commitSessionWrite", error);
-      return { ok: false, reason: "error" };
+      console.error(call.fn, error.message);
+      return { ok: false, reason: "error", message: friendlyAdminMessage(error) };
     }
-    if (data && data.length > 0) {
-      const row = normalizeSession(data[0]);
-      if (!row) return { ok: false, reason: "error" };
-      return { ok: true, row };
-    }
+    const row = sessionFromRpc(data);
+    if (row) return { ok: true, row };
 
     const fresh = await getSession();
     if (!fresh) return { ok: false, reason: "error" };
@@ -218,36 +231,53 @@ export async function loadHiddenIds(): Promise<string[]> {
 }
 
 export async function hideRestaurant(id: string): Promise<boolean> {
-  const { error } = await supabase.from("hidden").insert({ restaurant_id: id });
-  if (!error) return true;
-  if (error.code === "23505") return true;
-  console.error("hideRestaurant", error);
-  return false;
-}
-
-export async function showRestaurant(id: string): Promise<boolean> {
-  const { error } = await supabase.from("hidden").delete().eq("restaurant_id", id);
-  if (error) {
-    console.error("showRestaurant", error);
+  const { data, error } = await supabase.rpc("hide_restaurant", { p_restaurant_id: id });
+  if (error || data !== true) {
+    console.error("hideRestaurant", error?.message);
     return false;
   }
   return true;
 }
 
-export async function resetVisitPeriod(period: "weekly" | "monthly"): Promise<VisitCountRow[] | null> {
-  const patch = period === "weekly" ? { weekly: 0 } : { monthly: 0 };
-  const { data, error } = await supabase
-    .from("visit_counts")
-    .update(patch)
-    .not("restaurant_id", "is", null)
-    .select("*");
-  if (error || !data) {
-    console.error("resetVisitPeriod", error);
-    return null;
+export async function showRestaurant(id: string): Promise<boolean> {
+  const { data, error } = await supabase.rpc("show_restaurant", { p_restaurant_id: id });
+  if (error || data !== true) {
+    console.error("showRestaurant", error?.message);
+    return false;
   }
-  return data
-    .map((row) => normalizeCount(row))
-    .filter((row): row is VisitCountRow => row !== null);
+  return true;
+}
+
+export async function resetVisitPeriod(
+  period: "weekly" | "monthly",
+  adminPassword: string
+): Promise<{ rows: VisitCountRow[] } | { message: string }> {
+  const fn = period === "weekly" ? "reset_weekly_counts" : "reset_monthly_counts";
+  const fallback = period === "weekly" ? "Couldn't reset weekly counts." : "Couldn't reset monthly counts.";
+  const { data, error } = await supabase.rpc(fn, { p_admin_password: adminPassword });
+  if (error) {
+    console.error(fn, error.message);
+    return { message: friendlyAdminMessage(error) || fallback };
+  }
+  const rows = Array.isArray(data) ? data : [];
+  return {
+    rows: rows
+      .map((row) => normalizeCount(row as Partial<VisitCountRow>))
+      .filter((row): row is VisitCountRow => row !== null),
+  };
+}
+
+export async function verifyAdmin(password: string): Promise<AdminCheck> {
+  const { data, error } = await supabase.rpc("verify_admin", { p_admin_password: password });
+  if (error) {
+    const message = error.message || "";
+    if (message.includes("admin secret is not configured")) return { ok: false, reason: "not-configured" };
+    if (error.code === "PGRST202" || /could not find the function/i.test(message)) {
+      return { ok: false, reason: "unavailable" };
+    }
+    return { ok: false, reason: "offline" };
+  }
+  return data === true ? { ok: true } : { ok: false, reason: "rejected" };
 }
 
 export type PersistVisitResult =
@@ -256,98 +286,34 @@ export type PersistVisitResult =
   | { outcome: "error" };
 
 /**
- * One confirmation per result. The status change from `result` to `confirmed`
- * is the lock: Postgres updates a single matching row, so a second phone's
- * tap does not increment counts or insert another history row.
+ * One confirmation per result. confirm_visit moves status from result to
+ * confirmed and writes the count and history row in one transaction.
  */
 export async function persistVisit(input: {
   restaurantId: string;
   restaurantName: string;
   confirmedBy: string;
-  previous: CountSnapshot | null;
-  now: Date;
 }): Promise<PersistVisitResult> {
-  const claimedAt = new Date().toISOString();
-  const { data: claimedRows, error: claimError } = await supabase
-    .from("sessions")
-    .update({ status: "confirmed", updated_at: claimedAt })
-    .eq("id", 1)
-    .eq("status", "result")
-    .eq("winner_id", input.restaurantId)
-    .select("*");
-  if (claimError) {
-    console.error("persistVisit claim", claimError);
+  const { data, error } = await supabase.rpc("confirm_visit", {
+    p_restaurant_id: input.restaurantId,
+    p_restaurant_name: input.restaurantName,
+    p_confirmed_by: input.confirmedBy,
+  });
+  if (error || !data || typeof data !== "object") {
+    console.error("confirm_visit", error?.message);
     return { outcome: "error" };
   }
-
-  let claimed = claimedRows && claimedRows.length > 0 ? normalizeSession(claimedRows[0]) : null;
-  if (!claimed) {
-    const { data: current, error: readError } = await supabase
-      .from("sessions")
-      .select("status, winner_id")
-      .eq("id", 1)
-      .maybeSingle();
-    if (readError || !current) return { outcome: "error" };
-    const interpretation = interpretClaim(0, current.status, current.winner_id, input.restaurantId);
-    if (interpretation === "already") return { outcome: "already" };
-    return { outcome: "error" };
-  }
-
-  const next = nextVisitCounts(input.previous, input.now);
-  const countPayload: VisitCountRow = { restaurant_id: input.restaurantId, ...next };
-  const { data: countRow, error: countError } = await supabase
-    .from("visit_counts")
-    .upsert(countPayload, { onConflict: "restaurant_id" })
-    .select("*")
-    .maybeSingle();
-  if (countError || !countRow) {
-    console.error("persistVisit count", countError);
-    await releaseVisitClaim(input.restaurantId);
-    return { outcome: "error" };
-  }
-  const count = normalizeCount(countRow);
-  if (!count) {
-    await releaseVisitClaim(input.restaurantId);
-    return { outcome: "error" };
-  }
-
-  const { data: historyRow, error: historyError } = await supabase
-    .from("history")
-    .insert({
-      restaurant_id: input.restaurantId,
-      restaurant_name: input.restaurantName,
-      confirmed_by: input.confirmedBy,
-      confirmed_at: next.last_visited,
-    })
-    .select("*")
-    .maybeSingle();
-  if (historyError || !historyRow) {
-    console.error("persistVisit history", historyError);
-    if (input.previous) {
-      await supabase.from("visit_counts").upsert(
-        { restaurant_id: input.restaurantId, ...input.previous },
-        { onConflict: "restaurant_id" }
-      );
-    } else {
-      await supabase.from("visit_counts").delete().eq("restaurant_id", input.restaurantId);
-    }
-    await releaseVisitClaim(input.restaurantId);
-    return { outcome: "error" };
-  }
-  const history = normalizeHistory(historyRow);
-  if (!history) {
-    await releaseVisitClaim(input.restaurantId);
-    return { outcome: "error" };
-  }
-  return { outcome: "recorded", session: claimed, count, history };
-}
-
-async function releaseVisitClaim(winnerId: string): Promise<void> {
-  const { error } = await supabase
-    .from("sessions")
-    .update({ status: "result", updated_at: new Date().toISOString() })
-    .eq("id", 1)
-    .eq("status", "confirmed")
-    .eq("winner_id", winnerId);
-  if (error) console.error("releaseVisitClaim", error);
+  const payload = data as {
+    outcome?: string;
+    session?: unknown;
+    count?: Partial<VisitCountRow>;
+    history?: Partial<HistoryRow>;
+  };
+  if (payload.outcome === "already") return { outcome: "already" };
+  if (payload.outcome !== "recorded") return { outcome: "error" };
+  const session = sessionFromRpc(payload.session);
+  const count = normalizeCount(payload.count ?? {});
+  const history = normalizeHistory(payload.history ?? {});
+  if (!session || !count || !history) return { outcome: "error" };
+  return { outcome: "recorded", session, count, history };
 }
