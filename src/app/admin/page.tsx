@@ -1,46 +1,120 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FAMILY_MEMBERS, restaurants } from "@/data/restaurants";
 import { useDinnerSync } from "@/lib/useDinnerSync";
+import { supabaseConfigured, verifyAdmin } from "@/lib/supabase";
 import SyncStatus from "@/components/SyncStatus";
 import Notice from "@/components/Notice";
 
-const adminPassword = process.env.NEXT_PUBLIC_ADMIN_PASSWORD;
+const ADMIN_PASSWORD_STORAGE_KEY = "mission-dinner-admin-password";
+
+function readStoredPassword(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return sessionStorage.getItem(ADMIN_PASSWORD_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredPassword(value: string | null) {
+  try {
+    if (value) sessionStorage.setItem(ADMIN_PASSWORD_STORAGE_KEY, value);
+    else sessionStorage.removeItem(ADMIN_PASSWORD_STORAGE_KEY);
+  } catch {
+    // Private browsing can reject sessionStorage. The password still stays in memory.
+  }
+}
 
 export default function AdminPage() {
-  const [authenticated, setAuthenticated] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [password, setPassword] = useState("");
+  const [adminPassword, setAdminPassword] = useState<string | null>(null);
   const sync = useDinnerSync();
 
-  const handleLogin = (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!adminPassword) {
-      alert("Admin password is not configured.");
+  useEffect(() => {
+    let cancelled = false;
+    const saved = readStoredPassword();
+    if (!saved || !supabaseConfigured) {
+      if (!supabaseConfigured) writeStoredPassword(null);
+      setReady(true);
       return;
     }
-    if (password === adminPassword) {
-      setAuthenticated(true);
+    void verifyAdmin(saved).then((result) => {
+      if (cancelled) return;
+      if (result.ok) setAdminPassword(saved);
+      else writeStoredPassword(null);
+      setReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLogin = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!supabaseConfigured) {
+      alert("Add the Supabase URL and anon key before signing in.");
+      return;
+    }
+    setSubmitting(true);
+    const result = await verifyAdmin(password);
+    setSubmitting(false);
+    if (result.ok) {
+      writeStoredPassword(password);
+      setAdminPassword(password);
+      setPassword("");
+      return;
+    }
+    if (result.reason === "not-configured") {
+      alert("The admin password isn't in the database yet.");
+      return;
+    }
+    if (result.reason === "unavailable") {
+      alert("Admin sign-in isn't available until the database update is applied.");
+      return;
+    }
+    if (result.reason === "offline") {
+      alert("Couldn't check the password. Check the connection and try again.");
       return;
     }
     alert("Incorrect password");
   };
 
-  if (!authenticated) {
+  const lock = () => {
+    writeStoredPassword(null);
+    setAdminPassword(null);
+    setPassword("");
+  };
+
+  if (!ready) {
+    return (
+      <main className="min-h-screen flex items-center justify-center">
+        <div className="text-pink-600 font-medium">Loading Dad Command Center...</div>
+      </main>
+    );
+  }
+
+  if (!adminPassword) {
     return (
       <main className="min-h-screen flex items-center justify-center p-6">
         <form onSubmit={handleLogin} className="mc2-card p-8 max-w-sm w-full space-y-4">
           <h1 className="text-2xl font-bold text-pink-700 text-center">Dad Command Center</h1>
           <p className="text-sm text-slate-500 text-center">Mission Dinner Admin</p>
           <input
+            id="admin-password"
             type="password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             placeholder="Password"
+            autoComplete="current-password"
+            aria-label="Admin password"
             className="w-full px-4 py-3 rounded-xl border border-pink-200 focus:outline-none focus:ring-2 focus:ring-pink-400"
           />
-          <button type="submit" className="mc2-button-primary w-full">
-            Enter
+          <button type="submit" className="mc2-button-primary w-full" disabled={submitting}>
+            {submitting ? "Checking..." : "Enter"}
           </button>
         </form>
       </main>
@@ -79,35 +153,22 @@ export default function AdminPage() {
 
   const endRound = () => {
     if (!window.confirm("End this round and send everyone back to the list? Checked restaurants stay.")) return;
-    void sync.patchSession({
-      mode: "select",
-      top3_ids: [],
-      votes: {},
-      winner_id: null,
-      status: "selecting",
-    });
+    void sync.endRound(adminPassword);
   };
 
   const restartSession = () => {
     if (!window.confirm("Restart the session? This clears the checks, the vote, and the current result.")) return;
-    void sync.patchSession({
-      mode: "select",
-      selected_ids: [],
-      top3_ids: [],
-      votes: {},
-      winner_id: null,
-      status: "selecting",
-    });
+    void sync.restartSession(adminPassword);
   };
 
   const resetWeekly = () => {
     if (!window.confirm("Reset weekly visit counts for every restaurant?")) return;
-    void sync.resetCounts("weekly");
+    void sync.resetCounts("weekly", adminPassword);
   };
 
   const resetMonthly = () => {
     if (!window.confirm("Reset monthly visit counts for every restaurant?")) return;
-    void sync.resetCounts("monthly");
+    void sync.resetCounts("monthly", adminPassword);
   };
 
   return (
@@ -119,7 +180,7 @@ export default function AdminPage() {
             <SyncStatus status={sync.syncStatus} />
           </p>
         </div>
-        <button onClick={() => setAuthenticated(false)} className="text-sm text-slate-500 underline">
+        <button onClick={lock} className="text-sm text-slate-500 underline">
           Lock
         </button>
       </header>

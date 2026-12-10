@@ -22,13 +22,18 @@ export type CountSnapshot = {
   last_visited: string | null;
 };
 
-export type SessionPatch = Partial<Omit<SessionRow, "id" | "updated_at">>;
-
 export type SessionOpInput =
   | { kind: "toggle"; restaurantId: string; selected: boolean; onlyIfStatus?: string[] }
   | { kind: "present"; member: string; present: boolean; onlyIfStatus?: string[] }
   | { kind: "vote"; member: string; restaurantId: string; onlyIfStatus?: string[] }
-  | { kind: "patch"; patch: SessionPatch; onlyIfStatus?: string[] };
+  | { kind: "set-selection"; selectedIds: string[]; onlyIfStatus?: string[] }
+  | { kind: "start-slot"; winnerId: string; onlyIfStatus?: string[] }
+  | { kind: "start-vote"; top3Ids: string[]; onlyIfStatus?: string[] }
+  | { kind: "finish-spin"; winnerId: string; onlyIfStatus?: string[] }
+  | { kind: "finish-vote"; winnerId: string; onlyIfStatus?: string[] }
+  | { kind: "start-over"; onlyIfStatus?: string[] }
+  | { kind: "end-round"; onlyIfStatus?: string[] }
+  | { kind: "restart"; onlyIfStatus?: string[] };
 
 export type SessionOp = SessionOpInput & { id: number };
 
@@ -107,27 +112,47 @@ export function applySessionOp(base: SessionRow, op: SessionOp): SessionRow {
     }
     case "vote":
       return { ...base, votes: { ...base.votes, [op.member]: op.restaurantId } };
-    case "patch":
-      return { ...base, ...op.patch };
+    case "set-selection":
+      return { ...base, selected_ids: op.selectedIds };
+    case "start-slot":
+      return { ...base, mode: "slot", winner_id: op.winnerId, status: "spinning" };
+    case "start-vote":
+      return {
+        ...base,
+        mode: "vote",
+        top3_ids: op.top3Ids,
+        votes: {},
+        winner_id: null,
+        status: "voting",
+      };
+    case "finish-spin":
+    case "finish-vote":
+      return { ...base, mode: "result", winner_id: op.winnerId, status: "result" };
+    case "start-over":
+    case "end-round":
+      return {
+        ...base,
+        mode: "select",
+        top3_ids: [],
+        votes: {},
+        winner_id: null,
+        status: "selecting",
+      };
+    case "restart":
+      return {
+        ...base,
+        mode: "select",
+        selected_ids: [],
+        top3_ids: [],
+        votes: {},
+        winner_id: null,
+        status: "selecting",
+      };
   }
 }
 
 export function applySessionOps(base: SessionRow, ops: SessionOp[]): SessionRow {
   return ops.reduce(applySessionOp, base);
-}
-
-export function sessionOpPatch(base: SessionRow, op: SessionOp): Partial<SessionRow> {
-  const next = applySessionOp(base, op);
-  switch (op.kind) {
-    case "toggle":
-      return { selected_ids: next.selected_ids };
-    case "present":
-      return { present: next.present };
-    case "vote":
-      return { votes: next.votes };
-    case "patch":
-      return op.patch;
-  }
 }
 
 export function reconcileSession(

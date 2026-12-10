@@ -142,6 +142,44 @@ test("only present members are still waiting to vote", () => {
   assert.equal(tallyWinner(votes, present, ["cava", "chipotle", "dos-bros"]), "cava");
 });
 
+test("start over clears the round and keeps the checks", () => {
+  const next = applySessionOp(
+    session({
+      selected_ids: ["cava"],
+      mode: "result",
+      top3_ids: ["cava", "chipotle", "dos-bros"],
+      votes: { Mom: "cava" },
+      winner_id: "cava",
+      status: "confirmed",
+    }),
+    { id: 1, kind: "start-over" }
+  );
+  assert.deepEqual(next.selected_ids, ["cava"]);
+  assert.equal(next.mode, "select");
+  assert.deepEqual(next.top3_ids, []);
+  assert.deepEqual(next.votes, {});
+  assert.equal(next.winner_id, null);
+  assert.equal(next.status, "selecting");
+});
+
+test("restart clears the checks as well as the round", () => {
+  const next = applySessionOp(
+    session({ selected_ids: ["cava"], status: "voting", mode: "vote", top3_ids: ["cava"] }),
+    { id: 1, kind: "restart" }
+  );
+  assert.deepEqual(next.selected_ids, []);
+  assert.equal(next.mode, "select");
+  assert.equal(next.status, "selecting");
+  assert.equal(next.winner_id, null);
+});
+
+test("end round matches start over", () => {
+  const base = session({ selected_ids: ["cava"], mode: "slot", status: "spinning", winner_id: "cava" });
+  const ended = applySessionOp(base, { id: 1, kind: "end-round" });
+  const restarted = applySessionOp(base, { id: 2, kind: "start-over" });
+  assert.deepEqual(ended, restarted);
+});
+
 test("server rows older than the last one we applied are ignored", () => {
   const seen = Date.parse("2026-08-03T00:00:00.000Z");
   assert.equal(shouldApplyServerTime("2026-08-02T00:00:00.000Z", seen), false);

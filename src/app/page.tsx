@@ -75,7 +75,7 @@ export default function HomePage() {
   const startSlot = () => {
     if (selectedList.length === 0) return;
     const picked = selectedList[Math.floor(Math.random() * selectedList.length)];
-    void sync.patchSession({ mode: "slot", winner_id: picked.id, status: "spinning" }, ["selecting"]);
+    void sync.startSlot(picked.id);
   };
 
   const startVote = () => {
@@ -85,23 +85,11 @@ export default function HomePage() {
     }
     const shuffled = [...selectedList].sort(() => Math.random() - 0.5);
     const three = shuffled.slice(0, 3).map((restaurant) => restaurant.id);
-    void sync.patchSession(
-      {
-        mode: "vote",
-        top3_ids: three,
-        votes: {},
-        winner_id: null,
-        status: "voting",
-      },
-      ["selecting"]
-    );
+    void sync.startVote(three);
   };
 
   const handleSlotResult = (restaurant: Restaurant) => {
-    void sync.patchSession(
-      { mode: "result", winner_id: restaurant.id, status: "result" },
-      ["spinning", "result"]
-    );
+    void sync.finishSpin(restaurant.id);
   };
 
   const showVoteWinner = () => {
@@ -110,12 +98,8 @@ export default function HomePage() {
       present,
       top3.map((restaurant) => restaurant.id)
     );
-    const chosen = top3.find((restaurant) => restaurant.id === bestId);
-    if (!chosen) return;
-    void sync.patchSession(
-      { mode: "result", winner_id: chosen.id, status: "result" },
-      ["voting", "result"]
-    );
+    if (!bestId) return;
+    void sync.finishVote(bestId);
   };
 
   const confirmThisVisit = () => {
@@ -128,13 +112,7 @@ export default function HomePage() {
   };
 
   const resetToSelect = () => {
-    void sync.patchSession({
-      mode: "select",
-      top3_ids: [],
-      votes: {},
-      winner_id: null,
-      status: "selecting",
-    });
+    void sync.startOver();
   };
 
   if (!sync.configured) {
