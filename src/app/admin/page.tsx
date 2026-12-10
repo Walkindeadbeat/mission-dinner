@@ -1,57 +1,29 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { FAMILY_MEMBERS, restaurants } from "@/data/restaurants";
-import {
-  loadCounts,
-  loadHistory,
-  loadPresent,
-  savePresent,
-  loadHidden,
-  toggleHidden,
-  Counts,
-  HistoryEntry,
-} from "@/lib/storage";
+import { useDinnerSync } from "@/lib/useDinnerSync";
+import SyncStatus from "@/components/SyncStatus";
+import Notice from "@/components/Notice";
 
-const ADMIN_PASSWORD = "Dodgerswin88";
+const adminPassword = process.env.NEXT_PUBLIC_ADMIN_PASSWORD;
 
 export default function AdminPage() {
   const [authenticated, setAuthenticated] = useState(false);
   const [password, setPassword] = useState("");
-  const [present, setPresent] = useState<string[]>([]);
-  const [counts, setCounts] = useState<Record<string, Counts>>({});
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [hidden, setHidden] = useState<string[]>([]);
+  const sync = useDinnerSync();
 
-  useEffect(() => {
-    if (authenticated) {
-      setPresent(loadPresent());
-      setCounts(loadCounts());
-      setHistory(loadHistory());
-      setHidden(loadHidden());
+  const handleLogin = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!adminPassword) {
+      alert("Admin password is not configured.");
+      return;
     }
-  }, [authenticated]);
-
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (password === ADMIN_PASSWORD) {
+    if (password === adminPassword) {
       setAuthenticated(true);
-    } else {
-      alert("Incorrect password");
+      return;
     }
-  };
-
-  const togglePresent = (name: string) => {
-    const next = present.includes(name)
-      ? present.filter((n) => n !== name)
-      : [...present, name];
-    setPresent(next);
-    savePresent(next);
-  };
-
-  const handleToggleHidden = (id: string) => {
-    const next = toggleHidden(id);
-    setHidden(next);
+    alert("Incorrect password");
   };
 
   if (!authenticated) {
@@ -63,7 +35,7 @@ export default function AdminPage() {
           <input
             type="password"
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={(event) => setPassword(event.target.value)}
             placeholder="Password"
             className="w-full px-4 py-3 rounded-xl border border-pink-200 focus:outline-none focus:ring-2 focus:ring-pink-400"
           />
@@ -75,46 +47,98 @@ export default function AdminPage() {
     );
   }
 
+  if (!sync.configured) {
+    return (
+      <main className="min-h-screen flex items-center justify-center p-6">
+        <div className="mc2-card p-8 max-w-md w-full text-center space-y-3">
+          <h1 className="text-2xl font-bold text-pink-700">Dad Command Center</h1>
+          <p className="text-sm text-slate-600">
+            Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY before managing the shared session.
+          </p>
+        </div>
+      </main>
+    );
+  }
+
+  if (sync.loading) {
+    return (
+      <main className="min-h-screen flex items-center justify-center">
+        <div className="text-pink-600 font-medium">Loading Dad Command Center...</div>
+      </main>
+    );
+  }
+
+  const present = sync.session?.present ?? [...FAMILY_MEMBERS];
   const ranked = [...restaurants]
-    .map((r) => ({
-      ...r,
-      c: counts[r.id] || { lifetime: 0, yearly: 0, monthly: 0, weekly: 0 },
-      isHidden: hidden.includes(r.id),
+    .map((restaurant) => ({
+      ...restaurant,
+      count: sync.counts[restaurant.id] || { lifetime: 0, yearly: 0, monthly: 0, weekly: 0 },
+      isHidden: sync.hiddenIds.has(restaurant.id),
     }))
-    .sort((a, b) => b.c.lifetime - a.c.lifetime);
+    .sort((a, b) => b.count.lifetime - a.count.lifetime);
+
+  const endRound = () => {
+    if (!window.confirm("End this round and send everyone back to the list? Checked restaurants stay.")) return;
+    void sync.patchSession({
+      mode: "select",
+      top3_ids: [],
+      votes: {},
+      winner_id: null,
+      status: "selecting",
+    });
+  };
+
+  const restartSession = () => {
+    if (!window.confirm("Restart the session? This clears the checks, the vote, and the current result.")) return;
+    void sync.patchSession({
+      mode: "select",
+      selected_ids: [],
+      top3_ids: [],
+      votes: {},
+      winner_id: null,
+      status: "selecting",
+    });
+  };
+
+  const resetWeekly = () => {
+    if (!window.confirm("Reset weekly visit counts for every restaurant?")) return;
+    void sync.resetCounts("weekly");
+  };
+
+  const resetMonthly = () => {
+    if (!window.confirm("Reset monthly visit counts for every restaurant?")) return;
+    void sync.resetCounts("monthly");
+  };
 
   return (
     <main className="min-h-screen p-4 max-w-lg mx-auto space-y-6 pb-12">
-      <header className="flex items-center justify-between">
-        <h1 className="text-xl font-bold text-pink-700">Dad Command Center</h1>
-        <button
-          onClick={() => setAuthenticated(false)}
-          className="text-sm text-slate-500 underline"
-        >
+      <header className="flex items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-pink-700">Dad Command Center</h1>
+          <p className="text-xs text-slate-500">
+            <SyncStatus status={sync.syncStatus} />
+          </p>
+        </div>
+        <button onClick={() => setAuthenticated(false)} className="text-sm text-slate-500 underline">
           Lock
         </button>
       </header>
 
-      {/* Present controls */}
+      <Notice message={sync.notice} />
+
       <section className="mc2-card p-5 space-y-3">
         <h2 className="font-semibold text-slate-800">Who is Present Tonight?</h2>
-        <p className="text-xs text-slate-500">
-          Uncheck anyone not here so votes do not wait on them.
-        </p>
+        <p className="text-xs text-slate-500">Uncheck anyone not here so votes do not wait on them.</p>
         <div className="space-y-2">
           {FAMILY_MEMBERS.map((name) => (
             <label key={name} className="flex items-center gap-3 cursor-pointer">
               <input
                 type="checkbox"
                 checked={present.includes(name)}
-                onChange={() => togglePresent(name)}
+                onChange={() => void sync.toggleMemberPresent(name)}
                 className="h-5 w-5 accent-pink-500"
               />
-              <span
-                className={
-                  present.includes(name) ? "font-medium" : "text-slate-400 line-through"
-                }
-              >
+              <span className={present.includes(name) ? "font-medium" : "text-slate-400 line-through"}>
                 {name}
               </span>
             </label>
@@ -122,56 +146,72 @@ export default function AdminPage() {
         </div>
       </section>
 
-      {/* Full restaurant list with hide toggles */}
+      <section className="mc2-card p-5 space-y-3">
+        <h2 className="font-semibold text-slate-800">This Round</h2>
+        <p className="text-xs text-slate-500">
+          Status: {sync.session?.status || "unknown"}
+          {sync.session?.mode ? ` · ${sync.session.mode}` : ""}
+        </p>
+        <button onClick={endRound} className="mc2-button-secondary text-sm w-full">
+          End this round
+        </button>
+        <button onClick={restartSession} className="mc2-button-secondary text-sm w-full">
+          Restart session
+        </button>
+      </section>
+
       <section className="mc2-card p-5 space-y-3">
         <h2 className="font-semibold text-slate-800">Manage Restaurants</h2>
-        <p className="text-xs text-slate-500">
-          Toggle the switch to hide a place from the family list temporarily.
-        </p>
+        <p className="text-xs text-slate-500">Toggle the switch to hide a place from the family list temporarily.</p>
+        <div className="flex gap-2">
+          <button onClick={resetWeekly} className="mc2-button-secondary text-sm flex-1">
+            Reset weekly
+          </button>
+          <button onClick={resetMonthly} className="mc2-button-secondary text-sm flex-1">
+            Reset monthly
+          </button>
+        </div>
         <div className="space-y-2 max-h-96 overflow-y-auto">
-          {ranked.map((r) => (
+          {ranked.map((restaurant) => (
             <div
-              key={r.id}
+              key={restaurant.id}
               className={`flex items-center justify-between gap-3 py-2 border-b border-slate-100 ${
-                r.isHidden ? "opacity-50" : ""
+                restaurant.isHidden ? "opacity-50" : ""
               }`}
             >
               <div className="min-w-0 flex-1">
-                <div className="font-medium text-sm truncate">{r.name}</div>
+                <div className="font-medium text-sm truncate">{restaurant.name}</div>
                 <div className="text-xs text-slate-500">
-                  L:{r.c.lifetime} · Y:{r.c.yearly} · M:{r.c.monthly} · W:{r.c.weekly}
+                  L:{restaurant.count.lifetime} · Y:{restaurant.count.yearly} · M:{restaurant.count.monthly} · W:
+                  {restaurant.count.weekly}
                 </div>
               </div>
               <button
-                onClick={() => handleToggleHidden(r.id)}
+                onClick={() => void sync.toggleHidden(restaurant.id)}
                 className={`text-xs px-3 py-1.5 rounded-full border shrink-0 ${
-                  r.isHidden
+                  restaurant.isHidden
                     ? "bg-slate-200 text-slate-600 border-slate-300"
                     : "bg-teal-100 text-teal-700 border-teal-300"
                 }`}
               >
-                {r.isHidden ? "Hidden" : "Visible"}
+                {restaurant.isHidden ? "Hidden" : "Visible"}
               </button>
             </div>
           ))}
         </div>
       </section>
 
-      {/* Recent history */}
       <section className="mc2-card p-5 space-y-3">
         <h2 className="font-semibold text-slate-800">Recent History</h2>
-        {history.length === 0 ? (
+        {sync.history.length === 0 ? (
           <p className="text-sm text-slate-500">No visits confirmed yet.</p>
         ) : (
           <div className="space-y-2 text-sm">
-            {history.slice(0, 15).map((h) => (
-              <div
-                key={h.id}
-                className="flex justify-between border-b border-slate-100 py-1.5"
-              >
-                <span className="truncate pr-2">{h.restaurantName}</span>
+            {sync.history.slice(0, 15).map((entry) => (
+              <div key={entry.id} className="flex justify-between border-b border-slate-100 py-1.5">
+                <span className="truncate pr-2">{entry.restaurant_name}</span>
                 <span className="text-xs text-slate-400 shrink-0">
-                  {h.confirmedBy} · {new Date(h.confirmedAt).toLocaleDateString()}
+                  {entry.confirmed_by} · {new Date(entry.confirmed_at).toLocaleDateString()}
                 </span>
               </div>
             ))}
