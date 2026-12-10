@@ -1,6 +1,6 @@
 # Mission Dinner: The Definitive Food Choice — Complete Project Reference
 
-**Last Updated:** July 26, 2026  
+**Last Updated:** December 10, 2026  
 **Owner:** John Riddle  
 **Purpose of this document:**  
 Keep this file in a safe folder. Any time you need future help from Grok (or anyone else) on this project, upload this document first. It contains everything needed to understand, run, update, and continue developing the app.
@@ -166,7 +166,7 @@ A row in `hidden` hides that restaurant on the family page. Dad's present list i
 
 ---
 
-## 10. Restaurant List (as of July 26, 2026)
+## 10. Restaurant List (as of December 10, 2026)
 
 **Top tier**
 - Southern Grace Manor
@@ -179,6 +179,7 @@ A row in `hidden` hides that restaurant on the family page. Dad's present list i
 - Dos Bros
 - Chipotle
 - Cava
+- La Matraca Mexican Grill & Cantina
 
 **Other solid options**
 - Petro’s Chili & Chips
@@ -196,6 +197,14 @@ A row in `hidden` hides that restaurant on the family page. Dad's present list i
 - Jim ‘N Nick’s
 - Five Guys
 - Chick-fil-A
+- DSB Provisions
+- Pinchy’s Lobster & Raw Bar
+- Raven Steakhouse & Lounge
+- The Chop House
+- The Armory
+- The Slice & Tap
+- Wells Tavern
+- Rustic Kitchen
 
 ---
 
