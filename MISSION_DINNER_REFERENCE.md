@@ -81,7 +81,7 @@ Then open:
 ```
 NEXT_PUBLIC_SUPABASE_URL=your_supabase_url
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_anon_key
-NEXT_PUBLIC_ADMIN_PASSWORD=Dodgerswin88
+NEXT_PUBLIC_ADMIN_PASSWORD=
 ```
 
 ### Vercel
@@ -91,33 +91,38 @@ Same three variables for Production and Preview.
 
 ## 7. Database Schema (Supabase)
 
-### Table: `restaurants` (seeded from data file, or managed in code)
-- id, name, address, phone, hours (jsonb), notes, is_active, created_at
+Restaurant details stay in `src/data/restaurants.ts`. These four tables are the live shared state. Realtime is on for all of them. Row Level Security is off on purpose; the anon key can select, insert, update, and delete.
+
+### Table: `sessions` (one row, id = 1)
+- id int primary key, default 1
+- selected_ids text[]
+- mode text (`select`, `slot`, `vote`, `result`)
+- top3_ids text[]
+- votes jsonb (`{ "Mom": restaurantId, ... }`)
+- present text[]
+- winner_id text
+- status text (`selecting`, `spinning`, `voting`, `result`, `confirmed`)
+- updated_at timestamptz
 
 ### Table: `visit_counts`
-- restaurant_id
-- lifetime (integer)
-- yearly (integer) — reset on Jan 1
-- monthly (integer) — reset on 1st of month
-- weekly (integer) — reset on Monday
-- last_visited (timestamp)
-- updated_at
-
-### Table: `sessions` (current active decision session)
-- id (uuid)
-- selected_restaurant_ids (jsonb array)
-- mode ('slot' | 'vote')
-- top3 (jsonb array of 3 ids) — only for vote mode
-- votes (jsonb: { "Mom": id, "Dad": id, ... })
-- present_members (jsonb array of names)
-- winner_id
-- status ('selecting' | 'spinning' | 'voting' | 'confirmed' | 'done')
-- created_at, updated_at
+- restaurant_id text primary key
+- lifetime int
+- yearly int (rolls over when a visit is recorded in a new calendar year)
+- monthly int (rolls over on a new month)
+- weekly int (rolls over on a new ISO week)
+- last_visited timestamptz
 
 ### Table: `history`
-- id, restaurant_id, confirmed_by, confirmed_at, session_id
+- id uuid primary key
+- restaurant_id text
+- restaurant_name text
+- confirmed_by text
+- confirmed_at timestamptz
 
-**Realtime** enabled on `sessions` and `visit_counts`.
+### Table: `hidden`
+- restaurant_id text primary key
+
+A row in `hidden` hides that restaurant on the family page. Dad's present list is `sessions.present`. "We went here" moves `sessions.status` from `result` to `confirmed` once, then writes `visit_counts` and `history`.
 
 ---
 
@@ -140,7 +145,7 @@ Same three variables for Production and Preview.
 - Recent history strip
 
 ### Dad / Admin Page (`/admin`)
-- Password: `Dodgerswin88`
+- Password: set `NEXT_PUBLIC_ADMIN_PASSWORD` in the environment. The value is not stored in the repo.
 - Live visit stats (lifetime, yearly, monthly, weekly)
 - Mark who is **not present** for the current session
 - Ability to hide/unhide restaurants temporarily

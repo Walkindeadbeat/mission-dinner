@@ -13,7 +13,7 @@ Family restaurant picker for the Riddle family (gluten-free + dairy-free friendl
 - "We went here" confirmation
 - Lifetime + Yearly + Monthly + Weekly visit counts
 - Recent history
-- Dad Admin page (password: Dodgerswin88) with present/absent controls and stats
+- Dad Admin page (password from NEXT_PUBLIC_ADMIN_PASSWORD) with present/absent controls and stats
 - Project Mc² inspired styling
 
 ## How to Run on Your Computer
@@ -28,24 +28,33 @@ Family restaurant picker for the Riddle family (gluten-free + dairy-free friendl
 npm install
 ```
 
-4. Start the development server:
+4. Copy `.env.example` to `.env.local` and fill in:
+
+- `NEXT_PUBLIC_SUPABASE_URL`
+- `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+- `NEXT_PUBLIC_ADMIN_PASSWORD`
+
+The same three variables belong on Vercel for Production and Preview. The admin password is not stored in this repo.
+
+5. Start the development server:
 
 ```bash
 npm run dev
 ```
 
-5. Open your browser (or phone on the same Wi-Fi) to:
+6. Open your browser (or phone on the same Wi-Fi) to:
 
 - Family page: http://localhost:3000
 - Dad Admin page: http://localhost:3000/admin
 
-Password for admin: `Dodgerswin88`
+Password for admin comes from `NEXT_PUBLIC_ADMIN_PASSWORD`.
 
 ## Notes
 
-- Visit counts and history are stored in the browser's localStorage (works offline and on phones).
+- The shared session, visit counts, history, who is present, and hidden restaurants live in Supabase and update on every phone.
+- "We went here" counts a visit once for that result, even if several phones tap it.
 - Hours are included for every restaurant so you can filter closed places after church on Sundays.
-- Later we can connect Supabase for real multi-device live voting if you want.
+- The "Live sync" line shows whether realtime is actually connected.
 
 ## Project Structure
 
@@ -54,4 +63,5 @@ Password for admin: `Dodgerswin88`
 - `src/app/admin/page.tsx` — Dad command center
 - `src/components/SlotMachine.tsx` — spinning picker
 - `src/components/VotePanel.tsx` — top-3 voting
-- `src/lib/storage.ts` — counts + history helpers
+- `src/lib/supabase.ts` — Supabase reads and writes
+- `src/lib/useDinnerSync.ts` — shared state, optimistic updates, and realtime
